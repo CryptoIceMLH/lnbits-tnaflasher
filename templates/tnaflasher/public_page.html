@@ -1015,6 +1015,7 @@
           loader: null,
           chipInfo: '',
           chipMac: null,
+          loaderIsP4: false, // true when the connected loader is the P4 (esptool-js 0.8.1) one
 
           // Device selection
           devices: [],
@@ -1143,6 +1144,13 @@
 
         isPicobootDevice() {
           return this.selectedDeviceInfo && this.selectedDeviceInfo.flash_method === 'picoboot'
+        },
+
+        // ESP32-P4 (rev v3+): same Web Serial flow as webserial, but uses the
+        // newer esptool-js (0.4.6 only carries the rev-1 P4 stub). Other ESP32s
+        // keep the 0.4.6 path untouched.
+        isP4Device() {
+          return this.selectedDeviceInfo && this.selectedDeviceInfo.flash_method === 'webserial-p4'
         },
 
         // True for any method that needs no in-browser serial connection before
@@ -1303,6 +1311,13 @@
             this.port = await navigator.serial.requestPort()
             this.log('Port selected')
 
+            if (this.isP4Device) {
+              // Errors fall through to the catch below, same as the ESP32 path.
+              await this.connectP4()
+              this.connecting = false
+              return
+            }
+
             // Create transport
             this.transport = new window.Transport(this.port, true)
 
@@ -1350,6 +1365,47 @@
           this.connecting = false
         },
 
+        // ESP32-P4 connect: loads esptool-js 0.8.1 on demand (it picks the
+        // rev-1 or rev-3+ P4 stub by chip revision), then 460800 baud for the
+        // ~15 MB merged image. Tested connect-only on a P4 rev v3.2 (Waveshare
+        // ESP32-P4-WIFI6-Touch-LCD-3.5, CH343 USB-UART).
+        async connectP4() {
+          const mod = await import('https://unpkg.com/esptool-js@0.8.1/bundle.js')
+          this.transport = new mod.Transport(this.port, true)
+          this.loader = new mod.ESPLoader({
+            transport: this.transport,
+            baudrate: 460800,
+            romBaudrate: 115200,
+            terminal: {
+              clean: () => {},
+              writeLine: (msg) => this.log(msg),
+              write: (msg) => this.log(msg)
+            }
+          })
+          this.loaderIsP4 = true
+
+          this.log('Connecting to ESP32-P4...')
+          await this.loader.main()
+
+          this.chipInfo = `${this.loader.chip.CHIP_NAME}`
+          try {
+            const mac = await this.loader.chip.readMac(this.loader)
+            this.chipMac = mac
+            this.log(`MAC: ${mac}`)
+          } catch (e) {
+            this.chipMac = null
+          }
+
+          this.connected = true
+          this.log(`Connected: ${this.chipInfo}`)
+
+          await this.logAudit(
+            'device_connect',
+            `Chip: ${this.chipInfo}${this.chipMac ? '' : ', MAC unavailable'}`,
+            this.chipMac
+          )
+        },
+
         async disconnectDevice() {
           try {
             if (this.transport) {
@@ -1362,6 +1418,7 @@
           this.port = null
           this.transport = null
           this.loader = null
+          this.loaderIsP4 = false
           this.chipInfo = ''
           this.log('Disconnected')
         },
@@ -1754,6 +1811,13 @@
             return
           }
 
+          // The connected loader must match the device type (user may have
+          // switched device after connecting). Check before the token is used.
+          if (!!this.isP4Device !== this.loaderIsP4) {
+            this.notify('negative', 'Device type changed since connecting. Disconnect and connect again.')
+            return
+          }
+
           this.flashing = true
           this.flashProgress = 0
           this.flashStatus = 'Downloading firmware...'
@@ -1769,6 +1833,26 @@
 
             const firmwareData = await response.arrayBuffer()
             this.log(`Firmware downloaded: ${firmwareData.byteLength} bytes`)
+
+            if (this.loaderIsP4) {
+              // esptool-js 0.8.1 takes Uint8Array data and uses after() to reset.
+              this.flashStatus = 'Erasing flash...'
+              this.log('Starting flash...')
+              await this.loader.writeFlash({
+                fileArray: [{ data: new Uint8Array(firmwareData), address: 0x0 }],
+                flashSize: 'keep',
+                flashMode: 'keep',
+                flashFreq: 'keep',
+                eraseAll: !this.keepConfig,
+                compress: true,
+                reportProgress: (fileIndex, written, total) => {
+                  this.flashProgress = Math.round((written / total) * 100)
+                  this.flashStatus = `Flashing: ${this.flashProgress}%`
+                }
+              })
+              this.flashStatus = 'Resetting device...'
+              await this.loader.after('hard_reset')
+            } else {
 
             // Convert ArrayBuffer to binary string (esptool-js expects string, not Uint8Array)
             const bytes = new Uint8Array(firmwareData)
@@ -1804,6 +1888,8 @@
 
             this.flashStatus = 'Resetting device...'
             await this.loader.hardReset()
+
+            } // end ESP32 (esptool-js 0.4.6) path
 
             // Mark flash as complete on server
             try {

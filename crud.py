@@ -387,6 +387,10 @@ async def validate_promo_code(code: str, device_type: str = "both") -> tuple[boo
     if not promo.active:
         return (False, 0, "Promo code is inactive")
 
+    # ESP32-P4 devices are a WebSerial variant: "WebSerial Only" codes apply to them.
+    if device_type == "webserial-p4":
+        device_type = "webserial"
+
     if promo.device_type != "both" and promo.device_type != device_type:
         return (False, 0, "Promo code not valid for this device type")
 

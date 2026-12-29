@@ -129,7 +129,7 @@ class Miner(BaseModel):
     """Miner device type"""
     id: str
     name: str
-    flash_method: str = "webserial"  # "webserial" (ESP32 Web Serial), "ssh" (ASIC/network), "webusb" (Canaan K230 WebUSB/.kdimg), or "picoboot" (RP2350 WebUSB/.uf2)
+    flash_method: str = "webserial"  # "webserial" (ESP32 Web Serial), "webserial-p4" (ESP32-P4, esptool-js 0.8.1), "ssh" (ASIC/network), "webusb" (Canaan K230 WebUSB/.kdimg), or "picoboot" (RP2350 WebUSB/.uf2)
     created_at: Optional[int] = None
 
 
